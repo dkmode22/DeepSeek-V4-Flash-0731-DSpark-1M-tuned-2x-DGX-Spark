@@ -63,8 +63,9 @@ patch set is a bridge, not a fork commitment — but see
 
 ## Launch (`launch/`)
 
-Worker first, then leader (~4–5 min to serving). See `launch/leader.sh`,
-`launch/worker.sh`, `launch/common.env`. The serve flags that carry the numbers:
+Worker first, then leader (~4–5 min to serving). See `launch/serve.sh`
+(`ROLE=worker` then `ROLE=leader`) and `launch/common.env`. The serve flags
+that carry the numbers:
 
 ```
 --tensor-parallel-size 2
