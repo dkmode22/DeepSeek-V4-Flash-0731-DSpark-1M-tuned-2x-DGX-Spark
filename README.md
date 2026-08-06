@@ -1,4 +1,4 @@
-# DeepSeek-V4-Flash-0731 — up to 653 tok/s, 3.23x1M-token context, on 2x NVIDIA DGX Spark (GB10)
+# DeepSeek-V4-Flash-0731 - up to 653 tok/s, 3.23x1M-token context, on 2x NVIDIA DGX Spark (GB10)
 
 Serving recipe for **DeepSeek-V4-Flash-0731 (NVFP4)** across **two DGX Spark units
 (GB10, SM121) with TP=2** at a full **1,048,576-token context**, with DSpark
@@ -18,14 +18,14 @@ Headline, measured on the live pair:
 
 The per-kind peaks are warm measurements on the production config (spread 2.9%
 on the list cell, 9.0% on json). **Acceptance is content-driven and spreads ~2.7x
-across kinds, so throughput follows the content** — quote the kind with the
+across kinds, so throughput follows the content** - quote the kind with the
 number, never a bare figure. json and list *plateau* between c=16 and c=32:
 that is a scheduler batch-width constraint (acceptance stays flat, and 24
 concurrent short sessions touch ~1% of the KV pool), so `--max-num-seqs` 32/48
 is the obvious untested lever beyond this recipe.
 
 Base recipe lineage: [tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark](https://github.com/tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark)
-— this repo is that recipe carried to the **0731 release checkpoint**, plus four
+- this repo is that recipe carried to the **0731 release checkpoint**, plus four
 runtime patches (one of them tonyd2wild's shared-expert loader fix), a KV-pin
 sizing method that removes a non-deterministic profiler from the equation, a
 bench kit whose numbers survive re-measurement, and the traps we hit so you
@@ -37,12 +37,12 @@ don't have to.
 guard-loaded sibling pair). We adopted it anyway, on measured quality: blind
 judge (claude-opus-4-7), 133 paired prompts, both arms patched:
 
-- correctness **1.526 → 1.707** (t=2.79) — the decisive axis
+- correctness **1.526 → 1.707** (t=2.79) - the decisive axis
 - refusal-correctness 1.624 → 1.767 (t=2.36); overall mean +0.111 (t=2.35)
 - sign test 39 wins / 21 losses / 73 ties (z=2.32)
 
 **0731 REQUIRES the Patch-4 loader fix.** Unpatched, this checkpoint collapses to
-~0.14 acceptance / ~1.68 tok/step — it is hit far harder by the shared-expert
+~0.14 acceptance / ~1.68 tok/step - it is hit far harder by the shared-expert
 loader bug than the preview was. Never serve 0731 without Patch 4.
 
 ## Stack
@@ -50,13 +50,13 @@ loader bug than the preview was. Never serve 0731 without Patch 4.
 - vLLM **0.21.1rc1** fork lineage (the tonyd2wild DSpark build), Python 3.12
 - torch 2.11.0+cu130, FlashInfer 0.6.12, nvidia-cutlass-dsl **4.5.1** (see
   [Upstream status](#upstream-vllm-status-as-of-0260) before "just upgrading" anything)
-- Compiled for **SM121** (`TORCH_CUDA_ARCH_LIST=12.1a`) — published arm64
+- Compiled for **SM121** (`TORCH_CUDA_ARCH_LIST=12.1a`) - published arm64
   "Blackwell" images target SM10x/SM110 and are NOT GB10-ready; build for 12.1a
 - Weights: DeepSeek-V4-Flash-0731 NVFP4 (~79 GiB loaded per rank at TP=2)
 
 ## The four patches (`patches/`)
 
-Bind-mounted over the installed vLLM (site-packages paths), not baked — so
+Bind-mounted over the installed vLLM (site-packages paths), not baked - so
 rollback is "remove the mount":
 
 | File | Mounts over | What it fixes |
@@ -64,15 +64,15 @@ rollback is "remove the mount":
 | `llm_base_proposer_patched.py` | `vllm/v1/spec_decode/llm_base_proposer.py` | ragged-batch spec decode (`num_rejected`/`query_start_loc` accounting) |
 | `dspark_proposer_patched.py` | `vllm/v1/spec_decode/dspark_proposer.py` | DSpark proposer side of the same ragged path |
 | `scheduler_patch3.py` | `vllm/v1/core/sched/scheduler.py` | `is_prefill_chunk` chunked-prefill scheduling |
-| `dspark_patch4.py` | `vllm/v1/spec_decode/dspark.py` | **the shared-expert loader fix** (tonyd2wild): the draft loader silently dropped the shared expert's w1/w3 (12 tensors, `logger.debug`, invisible at INFO), so all three MTP stages ran with their always-on expert uninitialised — output stays correct, acceptance collapses. Measured effect of this one patch: pooled acceptance 0.514 → 0.633, tok/step 3.57 → 4.16 |
+| `dspark_patch4.py` | `vllm/v1/spec_decode/dspark.py` | **the shared-expert loader fix** (tonyd2wild): the draft loader silently dropped the shared expert's w1/w3 (12 tensors, `logger.debug`, invisible at INFO), so all three MTP stages ran with their always-on expert uninitialised - output stays correct, acceptance collapses. Measured effect of this one patch: pooled acceptance 0.514 → 0.633, tok/step 3.57 → 4.16 |
 
 All four are upstream in vLLM ≥ 0.26.0 (verified in the shipped wheel), so this
-patch set is a bridge, not a fork commitment — but see
+patch set is a bridge, not a fork commitment - but see
 [Upstream status](#upstream-vllm-status-as-of-0260) for why you cannot move yet.
 
 ## Launch (`launch/`)
 
-Worker first, then leader (~4–5 min to serving). See `launch/serve.sh`
+Worker first, then leader (~4-5 min to serving). See `launch/serve.sh`
 (`ROLE=worker` then `ROLE=leader`) and `launch/common.env`. The serve flags
 that carry the numbers:
 
@@ -94,13 +94,13 @@ that carry the numbers:
 Three of these deserve explanation:
 
 **The KV pin (`--kv-cache-memory-bytes`) is the load-bearing trick.** The memory
-profiler on this hardware is non-deterministic — the same GMU reported 6.42 /
+profiler on this hardware is non-deterministic - the same GMU reported 6.42 /
 7.15 / 7.70 / 8.56 GiB available across four boots on our sibling pair. The pin
 makes the pool a *chosen* number instead of a dice roll (vLLM's own log says the
-pin "does not respect gpu_memory_utilization" — it overrides GMU for KV sizing,
+pin "does not respect gpu_memory_utilization" - it overrides GMU for KV sizing,
 so GMU becomes belt-and-braces). Adopting the pin was worth +22.7% pool on this
 pair. Size it from **vLLM's own ValueError** ("N GiB KV cache is needed … estimated
-maximum model length is M"), never from arithmetic — see traps below.
+maximum model length is M"), never from arithmetic - see traps below.
 
 **The explicit cudagraph capture ladder took c=12 from 147 → 310 tok/s.** With
 spec k=5, each accepted step advances up to k+1=6 tokens, so the default
@@ -121,29 +121,29 @@ in drafter warmup).
 
 ## Bench kit (`bench/`)
 
-The harness discipline matters as much as the config — each rule below has
+The harness discipline matters as much as the config - each rule below has
 manufactured a wrong verdict for us at least once when violated:
 
-- **`matrix_bench.py`** — 20-cell matrix (4 prompt kinds × 5 concurrencies),
+- **`matrix_bench.py`** - 20-cell matrix (4 prompt kinds × 5 concurrencies),
   server counters only, with a **global engine warm-up before the first recorded
-  cell**. The first cell of a fresh engine reads 30–40% low, per-cell warm-up
+  cell**. The first cell of a fresh engine reads 30-40% low, per-cell warm-up
   does NOT fix it (it warms the batch width, not the engine), and acceptance
-  will not reveal it — cold slows the kernels, not the drafter's hit rate.
-- **`matrix_compare.py`** — calls a cell a win/loss only if the delta clears
+  will not reveal it - cold slows the kernels, not the drafter's hit rate.
+- **`matrix_compare.py`** - calls a cell a win/loss only if the delta clears
   that cell's own measured spread; prints a TALLY.
-- **`accept_probe.py`** — pooled + per-position acceptance (the position curve
+- **`accept_probe.py`** - pooled + per-position acceptance (the position curve
   is what proves the loader patch landed).
-- **`c12_repeat.py`** — repeated c=12 aggregate for a stable headline number.
-- **Never count SSE chunks for throughput** — under spec decode that measures
-  steps/s and under-reads ~2.5–3x. Read `vllm:generation_tokens_total`.
+- **`c12_repeat.py`** - repeated c=12 aggregate for a stable headline number.
+- **Never count SSE chunks for throughput** - under spec decode that measures
+  steps/s and under-reads ~2.5-3x. Read `vllm:generation_tokens_total`.
 - **Report by content kind, never one number.** Acceptance is content-driven
   and spreads ~2.3x across kinds on this model (k=5, our measurements):
-  list ≈ 0.9, json ≈ 0.85, code ≈ 0.6, prose ≈ 0.4 — throughput follows it.
+  list ≈ 0.9, json ≈ 0.85, code ≈ 0.6, prose ≈ 0.4 - throughput follows it.
 
 ## Traps (the expensive lessons)
 
 1. **The reasoning field is `message.reasoning`** (streaming: `delta.reasoning`).
-   `reasoning_content` is deprecated in this protocol and **always reads empty** —
+   `reasoning_content` is deprecated in this protocol and **always reads empty** -
    we produced two false "thinking is broken" verdicts probing the wrong field.
    Tell: `completion_tokens` far exceeds `len(content)` while your reasoning read
    is empty. Thinking itself toggles via `--default-chat-template-kwargs
@@ -153,7 +153,7 @@ manufactured a wrong verdict for us at least once when violated:
    *pool* and the max-seq-len *floor* are different quantities (the floor also
    carries the drafter's KV). Read both from the boot log; never derive one from
    the other or from bit-width.
-3. **Cold-engine benches lie by 30–40%** on the first cell and acceptance won't
+3. **Cold-engine benches lie by 30-40%** on the first cell and acceptance won't
    catch it. Warm globally first; re-measure your baseline in the same session
    you measure a candidate.
 4. **A leader can be alive-but-headless**: if the worker rank dies during warmup
@@ -165,7 +165,7 @@ manufactured a wrong verdict for us at least once when violated:
    shrinking KV will not move the failure; lower the chunk size instead (costs
    long-prompt prefill speed).
 6. If two units co-host other GPU services: TP sizes the pool from the
-   **minimum across ranks** — the leader's "available KV" log line is not the
+   **minimum across ranks** - the leader's "available KV" log line is not the
    binding value, and growing engine memory can silently starve a co-resident
    model that keeps answering health checks while its inference is dead.
 
@@ -174,7 +174,7 @@ manufactured a wrong verdict for us at least once when violated:
 We evaluated moving to upstream vLLM 0.26.0 (A/B against this build) and rolled
 back. What we found, so you don't rediscover it:
 
-- **All four patches are upstream** (≥0.26.0, verified in the shipped wheel —
+- **All four patches are upstream** (≥0.26.0, verified in the shipped wheel -
   upstream's shared-expert fix is cleaner than the original: it scopes stacked
   rules to `model.layers.*` instead of narrowing the mapping).
 - **But `nvfp4_ds_mla` does not exist upstream, and generic `nvfp4` KV is
