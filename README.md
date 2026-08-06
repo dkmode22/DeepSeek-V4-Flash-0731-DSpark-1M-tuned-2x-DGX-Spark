@@ -1,4 +1,4 @@
-# DeepSeek-V4-Flash-0731 — ~310 tok/s, 3.23x concurrency at a 1M-token context, on 2x NVIDIA DGX Spark (GB10)
+# DeepSeek-V4-Flash-0731 — up to 653 tok/s, 3.23x1M-token context, on 2x NVIDIA DGX Spark (GB10)
 
 Serving recipe for **DeepSeek-V4-Flash-0731 (NVFP4)** across **two DGX Spark units
 (GB10, SM121) with TP=2** at a full **1,048,576-token context**, with DSpark
@@ -10,10 +10,19 @@ Headline, measured on the live pair:
 |---|---|
 | Max model len | **1,048,576** tokens |
 | GPU KV cache pool | **3,386,611 tokens** (3.23x concurrency at full 1M) |
-| c=12 aggregate decode | **~310 tok/s** (512-tok completions, mixed kinds; up from 147 before the explicit cudagraph capture ladder) |
+| Peak decode, per content kind | **list 653.2 tok/s** (c=16, accept 0.96) · **json 398.2** (c=16, 0.80) · code 291.1 (c=32, 0.57) · prose 200.1 (c=32, 0.35) |
+| Mixed-kind aggregate | **~310 tok/s** at c=12 (322 re-measured after the KV pin; up from 147 before the explicit cudagraph capture ladder) |
 | Spec-decode acceptance (k=5, pooled) | **0.63** / **4.16 tokens per step** |
 | Long-context retrieval | **694,321-token** prompt with mid- AND deep-needle retrieval verified (measured on the sibling 786K-config pair; same engine + patches) |
 | KV cache dtype | `nvfp4_ds_mla` (4-bit MLA latent; ~half the bytes/token of fp8_ds_mla) |
+
+The per-kind peaks are warm measurements on the production config (spread 2.9%
+on the list cell, 9.0% on json). **Acceptance is content-driven and spreads ~2.7x
+across kinds, so throughput follows the content** — quote the kind with the
+number, never a bare figure. json and list *plateau* between c=16 and c=32:
+that is a scheduler batch-width constraint (acceptance stays flat, and 24
+concurrent short sessions touch ~1% of the KV pool), so `--max-num-seqs` 32/48
+is the obvious untested lever beyond this recipe.
 
 Base recipe lineage: [tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark](https://github.com/tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark)
 — this repo is that recipe carried to the **0731 release checkpoint**, plus four
