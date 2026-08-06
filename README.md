@@ -1,4 +1,4 @@
-# DeepSeek-V4-Flash-0731 at 1M context on 2x NVIDIA DGX Spark (GB10)
+# DeepSeek-V4-Flash-0731 — ~310 tok/s, 3.23x concurrency at a 1M-token context, on 2x NVIDIA DGX Spark (GB10)
 
 Serving recipe for **DeepSeek-V4-Flash-0731 (NVFP4)** across **two DGX Spark units
 (GB10, SM121) with TP=2** at a full **1,048,576-token context**, with DSpark
