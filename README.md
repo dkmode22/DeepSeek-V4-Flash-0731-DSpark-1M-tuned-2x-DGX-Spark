@@ -13,7 +13,7 @@ Headline, measured on the live pair:
 | Peak decode, per content kind | **list 653.2 tok/s** (c=16, accept 0.96) · **json 398.2** (c=16, 0.80) · code 291.1 (c=32, 0.57) · prose 200.1 (c=32, 0.35) |
 | Mixed-kind aggregate | **~310 tok/s** at c=12 (322 re-measured after the KV pin; up from 147 before the explicit cudagraph capture ladder) |
 | Spec-decode acceptance (k=5, pooled) | **0.63** / **4.16 tokens per step** |
-| Long-context retrieval | **694,321-token** prompt with mid- AND deep-needle retrieval verified (measured on the sibling 786K-config pair; same engine + patches) |
+| Long-context retrieval | **994,397-token** prompt with mid- AND deep-needle retrieval verified **on this config**; monotonic ladder 297,404 / 695,018 / 991,668 / 994,397 tokens, 4/4 PASS, two 1M runs agreeing on TTFT to 0.19 s (0.02%) |
 | KV cache dtype | `nvfp4_ds_mla` (4-bit MLA latent; ~half the bytes/token of fp8_ds_mla) |
 
 The per-kind peaks are warm measurements on the production config (spread 2.9%
@@ -119,6 +119,105 @@ decode). Never set `VLLM_USE_V2_MODEL_RUNNER=1` (hard-rejects DSpark spec decode
 and never enable `VLLM_USE_B12X_FP8_GEMM` on this build (DeepGEMM layout assert
 in drafter warmup).
 
+## Long-context validation
+
+A recipe can advertise `max_model_len 1048576`, be entirely honest about the
+config, and still never have *proven* retrieval anywhere near it. Ours was in
+exactly that position: the deepest needle-verified number behind an earlier
+version of this README was measured on a **sibling 786K-config pair** and carried
+across to the 1M config by inference. This is that gap closed by measurement, on
+the config this repo actually publishes, with nothing changed and no relaunch:
+
+| Prompt tokens | needle @ ~50% | needle @ ~99% | TTFT | Prefill |
+|---|---|---|---|---|
+| 297,404 | returned | returned | 195.2 s | 1,523.2 tok/s |
+| 695,018 | returned | returned | 610.9 s | 1,137.7 tok/s |
+| 991,668 | returned | returned | 1042.57 s | 951.2 tok/s |
+| 994,397 (repeat) | returned | returned | 1042.38 s | 954.0 tok/s |
+
+The repeat is the point. Two 1M runs ~19 minutes apart, fresh nonces, under
+different background load, agree on TTFT to **0.19 s (0.02%)**. One pass is an
+anecdote; two that agree to two decimal places are a property of the config.
+
+**Prefill degrades smoothly, ~-19% per depth doubling, with no cliff.** That shape
+is the actual finding. The failure mode worth fearing in 4-bit KV at depth is not
+gradual softening - it is a hard threshold past which retrieval collapses. We have
+watched a *different* model/stack in this environment go **0/3 at >=431K including
+shallow needles that passed inside a 388K document**: total context length was the
+killer, not needle depth, and no amount of shallower evidence predicted it. Only a
+ladder distinguishes graceful degradation from a cliff. Run the ladder.
+
+Two caveats we would rather state than have you infer:
+
+- **Needle retrieval is a coarse probe.** It demonstrates the KV holds
+  *retrievable* information at depth. It does not demonstrate that generation
+  *quality* is unchanged at depth - 4-bit KV could blunt nuance without ever
+  failing a needle.
+- **These are discrete runs, not a soak.** Our production traffic on this lane has
+  never exceeded 200K tokens, so we claim nothing about sustained deep load.
+
+Reproduce with `bench/longctx_probe.py --target-tokens N --pool-tokens <pool>`.
+
+## Single-user (c=1) decode vs prompt depth
+
+The question "what is c=1 decode?" has no answer without the prompt length it was
+measured at, and a headline number taken at a short prompt says nothing about a
+1M-context lane. Measured on an **idle** engine - the lane was isolated from all
+other traffic for the window, and every cell verifies the engine was idle before
+AND after, because contended cells are worthless (on a busy engine the same 1K
+cell reads 20.4 tok/s, a ~3.5x depression):
+
+**60 cells: 4 content kinds x 5 depths x 3 repeats, all clean.** Median decode
+tok/s, with median spec-decode acceptance beside it:
+
+| Prompt tokens | list | json | code | prose |
+|---|---|---|---|---|
+| ~1,000 | **83.55** (a=0.97) | 68.16 (a=0.75) | 59.10 (a=0.62) | 45.25 (a=0.43) |
+| ~32,000 | **82.62** (a=0.96) | 71.42 (a=0.83) | 59.32 (a=0.64) | 43.37 (a=0.42) |
+| ~131,072 | **81.19** (a=0.96) | 55.82 (a=0.60) | 56.90 (a=0.64) | 42.14 (a=0.40) |
+| ~524,288 | **76.55** (a=0.93) | 67.65 (a=0.89) | 53.16 (a=0.58) | 40.30 (a=0.40) |
+| ~1,000,000 | **75.58** (a=0.96) | 65.71 (a=0.86) | 52.60 (a=0.62) | 36.51 (a=0.41) |
+
+Two findings, and the second is the important one.
+
+**1. Decode declines modestly with depth - and it is a real trend, not noise.**
+`list` runs 83.55 -> 75.58 tok/s, **-9.5% across three orders of magnitude of
+context**, strictly monotonic, with a repeat spread of only 1.0-4.7%. `prose` is
+also monotonic at -19.3%. Prefill grows with depth of course, but it is excluded
+by construction: decode is timed from the first token onward.
+
+**2. Speculative-decode acceptance does NOT degrade with depth - which is why the
+decline is small.** `list` acceptance goes 0.973 -> 0.959 (-1.4%) at ~1M; `code`
+is flat (+0.6%); `prose` -5.7%. The DSpark drafter keeps hitting at a million
+tokens of context. So the modest decode falloff is attributable to attention cost
+over the resident KV, **not** to the drafter weakening - and that is the thing
+worth knowing before sizing this lane for deep interactive work.
+
+**Measure the FAST kind, not the slow one.** We initially ran this curve on prose
+alone and concluded "flat, no measurable trend." That was wrong, for a structural
+reason worth passing on: prose sits at ~0.4 acceptance and has almost no headroom
+to fall, so it cannot reveal drafter degradation, and its repeat spread
+(5.5-22.8%) swamps a ~10% signal. `list` at 0.97 has maximum headroom and a
+1.0-4.7% spread - it is the only column precise enough to resolve the trend at
+all. If you test one kind, test your fastest.
+
+**`json` is not usable at n=3** - up to **34.6%** repeat spread, non-monotonic.
+Do not read its column as a trend; it needs far more samples. We are publishing
+it rather than quietly dropping it, because a column that noisy is itself a
+finding about the harness.
+
+**Kind spread is ~1.9-2.1x** (list vs prose) and widens slightly with depth.
+Quote the kind and the depth, or quote neither: a bare c=1 number is unfalsifiable.
+
+Conditions: idle engine, lane isolated from all other traffic for the window,
+every cell verifying idle before AND after (on a busy engine the same 1K cell
+reads 20.4 tok/s, a ~3.5x depression). 256-token samples forced with `min_tokens`
++ `ignore_eos`. Acceptance read directly from
+`vllm:spec_decode_num_{accepted,draft}_tokens_total` deltas, which is only
+attributable because nothing else was being served.
+
+Reproduce with `bench/decode_at_depth.py --kinds list,json,code,prose --repeats 3`.
+
 ## Bench kit (`bench/`)
 
 The harness discipline matters as much as the config - each rule below has
@@ -134,8 +233,28 @@ manufactured a wrong verdict for us at least once when violated:
 - **`accept_probe.py`** - pooled + per-position acceptance (the position curve
   is what proves the loader patch landed).
 - **`c12_repeat.py`** - repeated c=12 aggregate for a stable headline number.
+- **`longctx_probe.py`** - the depth ladder above. Nonce at byte 0 (a nonce at the
+  END over shared filler is fully cache-hit and inflates prefill ~2x), two needles
+  at ~50% and ~99%, prompt size converged against the server's own
+  `usage.prompt_tokens` rather than a words-to-tokens guess. **Gate on the pool
+  FRACTION a single request demands, not on `kv_cache_usage_perc`** - that metric
+  counts *evictable* prefix-cache blocks as used, so on a long-lived engine it
+  pins near 1.0 and refuses every deep request the engine would happily serve.
+  `--max-pool-fraction` defaults to 0.50: we have one lane wedged at 66.5% of pool
+  and one serving cleanly at 29.3%. Use `--gate-only` to test gate changes - a
+  passing case otherwise falls straight through and sends the real prompt.
+- **`decode_at_depth.py`** - c=1 decode rate as a function of prompt depth, which
+  is a different question from prefill and needs its own harness. Forces a
+  256-token sample (`min_tokens` + `ignore_eos`) because timing a rate off the
+  ~20 tokens a retrieval probe emits measures scheduler jitter, and marks a cell
+  **DIRTY** unless the engine was idle before AND after. Contended cells are not
+  publishable: on a busy engine we measured 20.4 tok/s at ~1K against a 70.7
+  idle baseline, a ~3.5x depression.
 - **Never count SSE chunks for throughput** - under spec decode that measures
   steps/s and under-reads ~2.5-3x. Read `vllm:generation_tokens_total`.
+- **Never quote a c=1 number without the prompt length it was measured at.**
+  Ours is ~70 tok/s against a ~40-token prompt - effectively a zero-context
+  decode rate, and meaningless next to a 1M-context claim.
 - **Report by content kind, never one number.** Acceptance is content-driven
   and spreads ~2.3x across kinds on this model (k=5, our measurements):
   list ≈ 0.9, json ≈ 0.85, code ≈ 0.6, prose ≈ 0.4 - throughput follows it.
