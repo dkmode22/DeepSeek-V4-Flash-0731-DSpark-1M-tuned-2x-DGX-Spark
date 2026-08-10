@@ -119,7 +119,49 @@ decode). Never set `VLLM_USE_V2_MODEL_RUNNER=1` (hard-rejects DSpark spec decode
 and never enable `VLLM_USE_B12X_FP8_GEMM` on this build (DeepGEMM layout assert
 in drafter warmup).
 
-## Long-context validation
+## Multi-tenant admission variant (added 2026-08-10): what fairness costs
+
+The recipe above is tuned for peak numbers. If this lane is the only consumer,
+keep it. But if you serve **mixed traffic** — interactive agents alongside deep
+documents — MNBT 8192 has a failure mode the headline tables don't show: a 1M
+prefill occupies the engine for ~17 minutes, and short requests queue behind it
+for the duration. We watched a fleet's worth of 2-4K-token requests time out to
+the millisecond of their client budget behind exactly this.
+
+The fix is two flags:
+
+```
+--max-num-batched-tokens 2560
+--long-prefill-token-threshold 2048
+```
+
+Prompts past the threshold prefill in bounded chunks, so short requests are
+admitted *alongside* a deep prefill instead of behind it. vLLM prints a warning
+at boot that 2560 "may lead to suboptimal performance" with spec-decode slot
+accounting — we re-ran the entire bench suite in this README under the variant
+(same pair, same weights, same patches, engine otherwise idle) to price that
+warning:
+
+| Measurement | MNBT 8192 (tables above) | MNBT 2560 + LPTT 2048 | delta |
+|---|---|---|---|
+| Prefill @ 300K | 1,523 tok/s (TTFT 195 s) | 1,399 tok/s (TTFT 213 s) | **−8.1%** |
+| Prefill @ 700K | 1,138 (611 s) | 1,064 (652 s) | **−6.4%** |
+| Prefill @ 1M | 951–954 (1,042 s) | 905 (1,094–1,097 s) | **−5.0%** |
+| Peak decode, list c=16 | 653.2 | 634.3 (spread 11.3%) | within spread |
+| json c=16 / code c=32 / prose c=32 | 398 / 291 / 200 | 391 / 289 / 201 | within spread |
+| c=1 decode @ 1M, list | 75.58 | 76.25 | within spread |
+| Spec acceptance, pooled | ~0.63–0.66 | 0.659 | unchanged |
+| Needle ladder 300K/700K/1M/1M-r2 | 4/4 PASS | 4/4 PASS | unchanged |
+
+Two 1M rungs under the variant agree on TTFT to 0.27% — the same determinism
+the 8192 ladder showed. Decode is untouched because these flags govern prefill
+*scheduling*, not decode; the whole cost is **5–8% prefill throughput at
+depth**, largest at the shallow end where chunking overhead is proportionally
+biggest.
+
+Our verdict for shared lanes: pay it. A deep document costs itself ~5% extra
+wall-clock; it stops costing everyone else their timeout budget. Single-tenant
+batch lanes should keep 8192.
 
 A recipe can advertise `max_model_len 1048576`, be entirely honest about the
 config, and still never have *proven* retrieval anywhere near it. Ours was in
@@ -232,7 +274,13 @@ manufactured a wrong verdict for us at least once when violated:
   that cell's own measured spread; prints a TALLY.
 - **`accept_probe.py`** - pooled + per-position acceptance (the position curve
   is what proves the loader patch landed).
-- **`c12_repeat.py`** - repeated c=12 aggregate for a stable headline number.
+- **`c12_repeat.py`** - repeated c=12 aggregate for a stable *prose* number.
+  Honesty note (2026-08-10): this script is prose-only by construction (12x the
+  same WAL prompt), so it does NOT reproduce the ~310 tok/s *mixed-kind* c=12
+  headline — expect ~160 tok/s from it, which sits exactly on the prose
+  concurrency curve (acceptance ~0.34 vs ~0.66 pooled mixed). The mixed
+  headline comes from the 20-cell matrix; interpolate the four kinds at c=12
+  and you land on ~306.
 - **`longctx_probe.py`** - the depth ladder above. Nonce at byte 0 (a nonce at the
   END over shared filler is fully cache-hit and inflates prefill ~2x), two needles
   at ~50% and ~99%, prompt size converged against the server's own

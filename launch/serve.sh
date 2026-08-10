@@ -35,6 +35,14 @@ IB_MOUNT=()
 
 sudo docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 
+# MULTI-TENANT VARIANT (2026-08-10, README "what fairness costs"): on a lane
+# serving mixed traffic, replace the `--max-num-batched-tokens 8192` line below
+# with:
+#     --max-num-batched-tokens 2560 --long-prefill-token-threshold 2048 \
+# Measured on this pair: -5..8% prefill throughput at depth, decode/acceptance/
+# needle retrieval unchanged — in exchange, short requests are admitted
+# alongside a deep prefill instead of queueing ~17 min behind a 1M one.
+
 # The four patch bind-mounts. Site-packages path assumes the image installs vLLM
 # into /opt/env -- adjust SITE if yours differs.
 SITE=/opt/env/lib/python3.12/site-packages/vllm
