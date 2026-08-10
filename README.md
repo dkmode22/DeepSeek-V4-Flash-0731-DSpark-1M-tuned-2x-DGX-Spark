@@ -144,6 +144,7 @@ warning:
 
 | Measurement | MNBT 8192 (tables above) | MNBT 2560 + LPTT 2048 | delta |
 |---|---|---|---|
+| KV pool (engine boot line, same 24 GB pin) | 3,386,611 tok / **3.23x** @ 1M | 4,749,187 tok / **4.53x** @ 1M | **+40%** |
 | Prefill @ 300K | 1,523 tok/s (TTFT 195 s) | 1,399 tok/s (TTFT 213 s) | **−8.1%** |
 | Prefill @ 700K | 1,138 (611 s) | 1,064 (652 s) | **−6.4%** |
 | Prefill @ 1M | 951–954 (1,042 s) | 905 (1,094–1,097 s) | **−5.0%** |
@@ -159,9 +160,22 @@ the 8192 ladder showed. Decode is untouched because these flags govern prefill
 depth**, largest at the shallow end where chunking overhead is proportionally
 biggest.
 
+The pool row deserves its own sentence: **the same 24 GB pin yields 40% more
+KV tokens under the variant** — the boot line moved from 3,386,611 tokens
+(3.23x @ 1M) to 4,749,187 (4.53x), on both ranks. On this sparse-MLA build an
+MNBT-proportional prefill workspace shares the pinned KV region (the boot log
+sizes its sparse-MLA warmup and compile ranges to MNBT), so shrinking MNBT
+hands the difference back as KV blocks. We are stating the measured boot
+lines, not the allocator's internals — size YOUR pool from your own boot line,
+never from bytes-per-token arithmetic (see traps). The bigger pool is real in
+use: we have sustained ~98% usage of it (~4.65M resident tokens) under
+production load without OOM, and the needle ladder above passed on it. Four
+full 1M-token contexts now fit concurrently.
+
 Our verdict for shared lanes: pay it. A deep document costs itself ~5% extra
-wall-clock; it stops costing everyone else their timeout budget. Single-tenant
-batch lanes should keep 8192.
+wall-clock; it stops costing everyone else their timeout budget — and you get
+a 40% larger KV pool back for the trouble. Single-tenant batch lanes should
+keep 8192.
 
 A recipe can advertise `max_model_len 1048576`, be entirely honest about the
 config, and still never have *proven* retrieval anywhere near it. Ours was in
