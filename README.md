@@ -24,6 +24,24 @@ that is a scheduler batch-width constraint (acceptance stays flat, and 24
 concurrent short sessions touch ~1% of the KV pool), so `--max-num-seqs` 32/48
 is the obvious untested lever beyond this recipe.
 
+## Pick your profile (one recipe, two schedulers)
+
+Everything in this repo — weights, image, patches, launch script, bench kit —
+is identical between profiles. Exactly two serve flags differ, and they trade
+prefill speed against admission fairness and KV pool:
+
+| | **Peak / single-tenant** (default below) | **Multi-tenant / agent fleet** |
+|---|---|---|
+| Flags | `--max-num-batched-tokens 8192` | `--max-num-batched-tokens 2560 --long-prefill-token-threshold 2048` |
+| Prefill @ 300K/700K/1M | 1,523 / 1,138 / 951 tok/s | −8.1% / −6.4% / −5.0% |
+| Decode, acceptance, needle retrieval | tables below | identical within spread |
+| KV pool @ the same 24 GB pin | 3,386,611 tok (**3.23x** @ 1M) | 4,749,187 tok (**4.53x** @ 1M) |
+| Short requests during a deep prefill | queue behind it (a 1M prefill holds the engine ~17 min) | admitted alongside it |
+| Choose it when | this lane is the only consumer and prefill latency is king | anything interactive shares the lane |
+
+Full measurements for the multi-tenant profile: the "what fairness costs"
+section below.
+
 Base recipe lineage: [tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark](https://github.com/tonyd2wild/DeepSeek-v4-Flash-0731-DSpark-1M-NVFP4-KV-2x-DGX-Spark)
 - this repo is that recipe carried to the **0731 release checkpoint**, plus four
 runtime patches (one of them tonyd2wild's shared-expert loader fix), a KV-pin
